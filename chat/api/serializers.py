@@ -72,10 +72,15 @@ class SwapCardSerializer(serializers.Serializer):
     status = serializers.CharField()
     status_label = serializers.SerializerMethodField()
     requester = serializers.CharField(source='sender.username')
+    sender_id = serializers.IntegerField()
+    recipient_id = serializers.IntegerField()
     requested_item = serializers.SerializerMethodField()
     offered_item = serializers.SerializerMethodField()
     top_up_summary = serializers.SerializerMethodField()
     cancellation_requested_by = serializers.SerializerMethodField()
+    cancellation_requested_by_id = serializers.IntegerField(allow_null=True)
+    sender_confirmed = serializers.SerializerMethodField()
+    recipient_confirmed = serializers.SerializerMethodField()
 
     def get_status_label(self, obj):
         return obj.get_status_display()
@@ -95,6 +100,11 @@ class SwapCardSerializer(serializers.Serializer):
         user = getattr(obj, 'cancellation_requested_by', None)
         return user.username if user else None
 
+    def get_sender_confirmed(self, obj):
+        return obj.sender_confirmed_at is not None
+
+    def get_recipient_confirmed(self, obj):
+        return obj.recipient_confirmed_at is not None
 
 class MessageSerializer(serializers.ModelSerializer):
     sender = UserMiniSerializer(read_only=True)
@@ -112,7 +122,7 @@ class MessageSerializer(serializers.ModelSerializer):
             'place_name', 'address', 'latitude', 'longitude',
             'is_edited', 'is_read', 'created_at',
             'attachment_name', 'attachment_type', 'attachment_size', 'attachment_url',
-            'reply_to', 'swap_request', 'swap_card',
+            'reply_to', 'has_reply', 'swap_request', 'swap_card',
         ]
 
     def get_attachment_url(self, obj):

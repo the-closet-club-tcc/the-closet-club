@@ -60,6 +60,7 @@ class MessageListCreateAPI(ChatAPIView):
                 'is_request': (not conv.accepted) and request.user.pk == conv.user2_id,
                 'blocked_by_me': blocked_by_me,
                 'blocked_me': blocked_me,
+                'me_id': request.user.pk,                
             },
             'messages': MessageSerializer(msgs, many=True, context={'request': request}).data,
         })
