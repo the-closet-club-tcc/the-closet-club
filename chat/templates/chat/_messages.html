@@ -116,7 +116,7 @@
                 {% endif %}
               {% elif sr.status == 'accepted' %}
                 <form method="post" action="{% url 'chat:swap_action' m.conversation_id sr.pk 'start' %}" hx-post="{% url 'chat:swap_action' m.conversation_id sr.pk 'start' %}" hx-target="#messages" hx-swap="innerHTML">{% csrf_token %}
-                  <button class="rounded-lg bg-[#344536] px-3 py-1 text-sm text-white">Start exchange<"/button>
+                  <button class="rounded-lg bg-[#344536] px-3 py-1 text-sm text-white">Start exchange</button>
                 </form>
                 <form method="post" action="{% url 'chat:swap_action' m.conversation_id sr.pk 'cancel' %}" hx-post="{% url 'chat:swap_action' m.conversation_id sr.pk 'cancel' %}" hx-target="#messages" hx-swap="innerHTML">{% csrf_token %}
                   <button class="rounded-lg border border-red-300 px-3 py-1 text-sm text-red-600">Request cancellation</button>
