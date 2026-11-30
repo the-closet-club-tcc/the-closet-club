@@ -28,4 +28,6 @@ urlpatterns = [
          views.MessageDeleteAPI.as_view(), name='api_delete'),
     path('users/', views.UserSearchAPI.as_view(), name='api_users'),
     path('dev-login/', DevLoginAPI.as_view(), name='api_dev_login'),
+    path('conversations/<int:conversation_id>/swap/<int:swap_request_id>/<str:action>/',
+         views.SwapActionAPI.as_view(), name='api_swap_action'),    
 ]

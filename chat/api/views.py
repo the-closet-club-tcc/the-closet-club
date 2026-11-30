@@ -3,6 +3,7 @@ import mimetypes
 import os
 
 from django.contrib.auth import get_user_model
+from django.contrib import messages as dj_messages
 from django.core.exceptions import SuspiciousFileOperation
 from django.db import transaction
 from django.db.models import Q
@@ -21,7 +22,7 @@ from chat.services import sync_swap_cards, sync_swap_conversations
 from chat.views import (
     DOC_EXTS, IMAGE_EXTS, MAX_UPLOAD,
     _blocked_state, _conversation_items, _get_conversation,
-    _mark_sent, _normalize_image, _recent_messages, _send_denied,
+    _mark_sent, _normalize_image, _recent_messages, _send_denied, swap_action as web_swap_action
 )
 from .authentication import CsrfExemptSessionAuthentication
 from .serializers import (
@@ -312,3 +313,22 @@ class SendAttachmentAPI(ChatAPIView):
             Attachment.objects.create(message=msg, data=data)
         _mark_sent(conv, request.user)
         return Response(MessageSerializer(msg, context={'request': request}).data, status=201)
+
+SWAP_ACTIONS = {'accept', 'decline', 'cancel', 'keep', 'start', 'complete'}
+
+class SwapActionAPI(ChatAPIView):
+    """Delegates to the web swap_action view so every Swap rule stays in one place."""
+
+    def post(self, request, conversation_id, swap_request_id, action):
+        if action not in SWAP_ACTIONS:
+            return Response({'detail': 'Unknown swap action.'}, status=400)
+        response = web_swap_action(
+            request._request, conversation_id, swap_request_id, action,
+        )
+        if response.status_code >= 400:
+            return Response(
+                {'detail': response.content.decode() or 'Action failed.'},
+                status=response.status_code,
+            )
+        notice = ' '.join(str(m) for m in dj_messages.get_messages(request._request))
+        return Response({'status': 'ok', 'notice': notice})
