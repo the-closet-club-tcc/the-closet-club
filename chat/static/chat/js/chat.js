@@ -130,6 +130,44 @@
     toast('Connection error. Please try again.', 'error');
   });
 
+  /* Always open a room at the newest message. Photos and swap card images
+     finish loading after the first paint and grow the list, so keep
+     scrolling to the bottom for a short moment after opening. */
+  let settleUntil = 0;
+
+  function scrollRoomToBottom() {
+    const el = document.getElementById('messages');
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+
+  function openRoomAtBottom() {
+    settleUntil = Date.now() + 3000;
+    scrollRoomToBottom();
+  }
+
+  document.addEventListener(
+    'load',
+    (e) => {
+      if (
+        e.target.tagName === 'IMG' &&
+        Date.now() < settleUntil &&
+        e.target.closest('#messages')
+      ) {
+        scrollRoomToBottom();
+      }
+    },
+    true
+  );
+
+  document.body.addEventListener('htmx:afterSettle', (e) => {
+    if (e.target === document.body || e.target.id === 'chat-panel') {
+      openRoomAtBottom();
+    }
+  });
+
+  window.addEventListener('load', openRoomAtBottom);
+  openRoomAtBottom();  
+
   /* ---- The following section is only for pages with an open chat room ---- */
   const box = document.getElementById('messages');
   const form = document.getElementById('message-form');
