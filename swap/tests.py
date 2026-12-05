@@ -1578,3 +1578,78 @@ class SwapReviewMigrationTests(SwapTestBase):
             self.migrate_reviews()
         self.review.refresh_from_db()
         self.assertIsNone(self.review.swap_request_id)
+
+
+class SwapMobileAPITests(SwapTestBase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+        self.api = APIClient(enforce_csrf_checks=True)
+        self.api.force_login(self.viewer)
+        self.items_url = '/swap/api/items/'
+        self.create_url = '/swap/api/requests/'
+
+    def send_request(self, item):
+        return self.api.post(self.create_url, {'requested_item': item.pk}, format='json')
+
+    def test_guests_cannot_list_or_create(self):
+        self.api.logout()
+        self.assertIn(self.api.get(self.items_url).status_code, [401, 403])
+        self.assertIn(self.send_request(self.items[Clothing.Status.BARTER]).status_code, [401, 403])
+        self.assertFalse(SwapRequest.objects.exists())
+
+    def test_catalog_only_includes_available_other_users_pieces(self):
+        response = self.api.get(self.items_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertCountEqual([item['id'] for item in response.data], [
+            self.items[Clothing.Status.BARTER].pk,
+            self.items[Clothing.Status.TOP_UP].pk,
+        ])
+        self.assertEqual(response.data[0]['owner'], self.owner.username)
+
+    def test_create_reuses_web_logic_and_creates_chat_card(self):
+        response = self.send_request(self.items[Clothing.Status.BARTER])
+        self.assertEqual(response.status_code, 201)
+        proposal = SwapRequest.objects.get()
+        self.assertEqual(proposal.sender, self.viewer)
+        self.assertEqual(proposal.recipient, self.owner)
+        self.assertEqual(proposal.status, SwapRequest.Status.PENDING)
+        self.assertTrue(Interest.objects.filter(user=self.viewer, item=proposal.requested_item).exists())
+        self.assertTrue(Message.objects.filter(swap_request=proposal).exists())
+
+    def test_duplicate_request_returns_existing_proposal(self):
+        first = self.send_request(self.items[Clothing.Status.BARTER])
+        second = self.send_request(self.items[Clothing.Status.BARTER])
+        self.assertEqual(second.status_code, 200)
+        self.assertFalse(second.data['created'])
+        self.assertEqual(first.data['request']['id'], second.data['request']['id'])
+        self.assertEqual(SwapRequest.objects.count(), 1)
+
+    def test_own_private_and_missing_items_are_rejected(self):
+        for item in [self.own_item, self.items[Clothing.Status.PERSONAL], self.items[Clothing.Status.SWAPPED]]:
+            with self.subTest(item=item.pk):
+                self.assertEqual(self.send_request(item).status_code, 400)
+        self.assertEqual(self.api.post(self.create_url, {'requested_item': 999999}, format='json').status_code, 400)
+        self.assertFalse(SwapRequest.objects.exists())
+
+    def test_invalid_payload_is_rejected(self):
+        for payload in [{}, {'requested_item': 'abc'}, {'requested_item': -1}]:
+            self.assertEqual(self.api.post(self.create_url, payload, format='json').status_code, 400)
+
+    def test_blocking_in_either_direction_hides_and_prevents_requests(self):
+        for blocker, blocked in [(self.viewer, self.owner), (self.owner, self.viewer)]:
+            block = Block.objects.create(blocker=blocker, blocked=blocked)
+            self.assertEqual(self.api.get(self.items_url).data, [])
+            self.assertEqual(self.send_request(self.items[Clothing.Status.BARTER]).status_code, 403)
+            block.delete()
+        self.assertFalse(SwapRequest.objects.exists())
+
+    def test_reserved_piece_is_hidden_and_cannot_be_requested(self):
+        third = get_user_model().objects.create_user(username='swap_third')
+        SwapRequest.objects.create(
+            sender=third, recipient=self.owner,
+            requested_item=self.items[Clothing.Status.BARTER],
+            status=SwapRequest.Status.ACCEPTED,
+        )
+        ids = [item['id'] for item in self.api.get(self.items_url).data]
+        self.assertNotIn(self.items[Clothing.Status.BARTER].pk, ids)
+        self.assertEqual(self.send_request(self.items[Clothing.Status.BARTER]).status_code, 400)
