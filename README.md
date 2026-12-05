@@ -379,7 +379,7 @@ Untuk memastikan hasilnya sesuai, saya menguji seluruh fungsionalitas di lingkun
    | Debugging | Menyarankan cara pembenaran error | Melakukan testing, memperbaiki, dan menguji web secara manual |
 
 - **Strategi Prompting**
-   1. Memberikan konteks dari *The Pandan Club* adalah web slow fashion berbasis Django dengan modul yang saya handle adalah **Swap atau Barter**
+   1. Memberikan konteks dari *The Closet Club* adalah web slow fashion berbasis Django dengan modul yang saya handle adalah **Swap atau Barter**
    2. Menentukan kebutuhan fitur: Menjelaskan design seperti apa yang telah saya diskusikan dan disetujui dengan teman kelompok
    3. Meminta AI menjelaskan/elaborasi bagian yang saya belum pahami/yakin
    4. Melakukan penyesuaian dan memastikan kembali dengan memberikan pertanyaan lanjutan apabila jawaban yang diberikan AI masih kurang saya pahami/kurang jekas
