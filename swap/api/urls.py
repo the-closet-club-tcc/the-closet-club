@@ -1,6 +1,7 @@
 from django.urls import path
 
 from swap.api.views import (
+    CounterOfferAPIView,
     CreateSwapRequestAPIView,
     SwapItemListAPIView,
     IncomingSwapRequestAPIView,
@@ -8,6 +9,7 @@ from swap.api.views import (
 )
 
 urlpatterns = [
+    path('requests/<int:pk>/counter/', CounterOfferAPIView.as_view(), name='api_swap_counter_offer'),
     path('items/', SwapItemListAPIView.as_view(), name='api_swap_items'),
     path('requests/', CreateSwapRequestAPIView.as_view(), name='api_swap_request_create'),
     path(

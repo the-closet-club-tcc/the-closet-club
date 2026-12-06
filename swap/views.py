@@ -183,6 +183,49 @@ def propose_swap(request, pk):
     }, status=400 if error else 200)
 
 
+@transaction.atomic
+def _apply_counter_offer(proposal, user, terms):
+    locked_items = {
+        piece.pk: piece for piece in Clothing.objects.select_for_update().filter(
+            pk__in=[proposal.requested_item_id, terms['offered_item'].pk],
+        ).order_by('pk')
+    }
+    proposal = get_object_or_404(
+        SwapRequest.objects.select_for_update(), pk=proposal.pk, recipient=user,
+    )
+    if users_blocked(proposal.sender_id, proposal.recipient_id):
+        raise PermissionDenied('Swaps are unavailable between blocked users.')
+    if proposal.status != SwapRequest.Status.PENDING:
+        raise ValueError('This request has already been updated. Your existing offer has not changed.')
+    target = locked_items.get(proposal.requested_item_id)
+    offered = locked_items.get(terms['offered_item'].pk)
+    if not target or target.status not in SWAP_STATUSES or target.owner_id != user.pk:
+        raise ValidationError({'__all__': 'This piece is no longer available for swap.'})
+    if not offered or offered.status not in SWAP_STATUSES or offered.owner_id != proposal.sender_id:
+        raise ValidationError({'offered_item': 'This piece is no longer available. Choose another item.'})
+    if terms['top_up_payer'] != SwapRequest.TopUpPayer.NONE and Clothing.Status.TOP_UP not in (target.status, offered.status):
+        raise ValidationError({'top_up_payer': 'Neither piece allows top-up anymore. Choose No top-up or another piece.'})
+    if SwapRequest.objects.filter(status__in=RESERVED_STATUSES).filter(
+        Q(offered_item_id__in=locked_items) | Q(requested_item_id__in=locked_items),
+    ).exists():
+        raise ValidationError({'__all__': 'One of these pieces is already in a swap. Please choose another offer.'})
+    proposal.offered_item = offered
+    proposal.top_up_payer = terms['top_up_payer']
+    proposal.top_up_amount = terms['top_up_amount']
+    proposal.status = SwapRequest.Status.COUNTERED
+    proposal.countered_at = timezone.now()
+    proposal.status_changed_at = proposal.countered_at
+    proposal.save(update_fields=[
+        'offered_item', 'top_up_payer', 'top_up_amount', 'status', 'countered_at', 'status_changed_at',
+    ])
+    _sync_swap_chat(
+        proposal, user,
+        f'{user.username} proposed {offered.name} in exchange for {target.name}. '
+        f'{proposal.top_up_summary} Review the counter-offer in Swap > Swap requests > Outgoing.',
+    )
+    return proposal
+
+
 @login_required(login_url='login')
 @never_cache
 @require_http_methods(['GET', 'POST'])
@@ -204,49 +247,19 @@ def counter_offer(request, pk):
         if not available:
             form.add_error(None, 'Your requested piece is no longer available for swap.')
         elif valid:
-            offered_item = form.cleaned_data['offered_item']
-            with transaction.atomic():
-                locked_items = {
-                    piece.pk: piece for piece in Clothing.objects.select_for_update().filter(
-                        pk__in=[item.pk, offered_item.pk],
-                    ).order_by('pk')
-                }
-                proposal = get_object_or_404(
-                    SwapRequest.objects.select_for_update(), pk=pk, recipient=request.user,
-                )
-                if proposal.status != SwapRequest.Status.PENDING:
-                    messages.info(request, 'This request has already been updated. Your existing offer has not changed.')
-                    return redirect('swap:requests_incoming')
-                target = locked_items.get(item.pk)
-                offered = locked_items.get(offered_item.pk)
-                if not target or target.pk != proposal.requested_item_id or target.status not in SWAP_STATUSES or target.owner_id != request.user.pk:
-                    available = False
-                    form.add_error(None, 'This piece is no longer available for swap.')
-                elif not offered or offered.status not in SWAP_STATUSES or offered.owner_id != proposal.sender_id:
-                    form.add_error('offered_item', 'This piece is no longer available. Choose another item.')
-                elif form.cleaned_data['top_up_payer'] != SwapRequest.TopUpPayer.NONE and Clothing.Status.TOP_UP not in (target.status, offered.status):
-                    form.add_error('top_up_payer', 'Neither piece allows top-up anymore. Choose No top-up or another piece.')
-                elif SwapRequest.objects.filter(status__in=RESERVED_STATUSES).filter(
-                    Q(offered_item_id__in=locked_items) | Q(requested_item_id__in=locked_items),
-                ).exists():
-                    form.add_error(None, 'One of these pieces is already in a swap. Please choose another offer.')
-                else:
-                    proposal.offered_item = offered
-                    proposal.top_up_payer = form.cleaned_data['top_up_payer']
-                    proposal.top_up_amount = form.cleaned_data['top_up_amount']
-                    proposal.status = SwapRequest.Status.COUNTERED
-                    proposal.countered_at = timezone.now()
-                    proposal.status_changed_at = proposal.countered_at
-                    proposal.save(update_fields=[
-                        'offered_item', 'top_up_payer', 'top_up_amount', 'status', 'countered_at', 'status_changed_at',
-                    ])
-                    _sync_swap_chat(
-                        proposal, request.user,
-                        f'{request.user.username} proposed {offered.name} in exchange for {target.name}. '
-                        f'{proposal.top_up_summary} Review the counter-offer in Swap > Swap requests > Outgoing.',
-                    )
-                    messages.success(request, 'Counter-offer sent. The requester must accept before either piece is reserved.')
-                    return redirect('swap:requests_incoming')
+            try:
+                proposal = _apply_counter_offer(proposal, request.user, form.cleaned_data)
+            except ValueError as error:
+                messages.info(request, str(error))
+                return redirect('swap:requests_incoming')
+            except ValidationError as error:
+                for field, errors in error.message_dict.items():
+                    for message in errors:
+                        form.add_error(None if field == '__all__' else field, message)
+                available = bool(item and available_swap_items().filter(pk=item.pk).exists())
+            else:
+                messages.success(request, 'Counter-offer sent. The requester must accept before either piece is reserved.')
+                return redirect('swap:requests_incoming')
 
     return render(request, 'swap/propose.html', {
         'item': item, 'proposal': proposal, 'available': available, 'form': form,
