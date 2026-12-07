@@ -30,6 +30,7 @@ urlpatterns = [
     path('swap/', include('swap.urls')),
     path('closet/', include('closet.urls')),
     path('api/accounts/', include('accounts.api_urls')),
+    path('api/feed/', include('feed.api.urls')),
 ]
 
 if settings.DEBUG:
