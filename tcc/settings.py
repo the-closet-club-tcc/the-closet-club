@@ -28,7 +28,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = ["localhost", "127.0.0.1", "faiz-yusuf51-the-closet-club.pws.cs.ui.ac.id"]
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "10.0.2.2", "faiz-yusuf51-the-closet-club.pws.cs.ui.ac.id"]
 
 CSRF_TRUSTED_ORIGINS = ["https://faiz-yusuf51-the-closet-club.pws.cs.ui.ac.id"]
 
@@ -49,6 +49,8 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'cloudinary',
+    'rest_framework',    
     'accounts',
     'feed',
     'closet',
@@ -166,3 +168,20 @@ MEDIA_ROOT = BASE_DIR / "media"
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 AUTH_USER_MODEL = 'accounts.User'
+
+
+CLOUDINARY_STORAGE = {
+    'CLOUD_NAME': 'n03usauj',
+    'API_KEY': '387941132257942',
+    'API_SECRET': 'bh_GNRxm-hpBShrFgdtdD3nvpuU',
+}
+
+DEFAULT_FILE_STORAGE = 'cloudinary_storage.storage.MediaCloudinaryStorage'
+STORAGES = {
+    "default": {
+        "BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
