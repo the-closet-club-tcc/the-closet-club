@@ -1,6 +1,7 @@
 from django.core.paginator import EmptyPage, Paginator
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
+from django.contrib.auth import get_user_model
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.response import Response
@@ -124,3 +125,11 @@ class MyClothesAPI(FeedAPIView):
     def get(self, request):
         items = Clothing.objects.filter(owner=request.user)
         return Response(ClothingMiniSerializer(items, many=True, context={'request': request}).data)
+
+class FeedStatsAPI(FeedAPIView):
+    def get(self, request):
+        return Response({
+            'outfits': OutfitPost.objects.count(),
+            'offered': Clothing.objects.offered().count(),
+            'members': get_user_model().objects.count(),
+        })
