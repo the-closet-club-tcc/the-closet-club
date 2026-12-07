@@ -1,6 +1,7 @@
 from django.contrib.auth import authenticate, login, logout
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -174,3 +175,67 @@ class VerificationStatusAPIView(APIView):
             )
         serializer = VerificationSerializer(verification)
         return Response(serializer.data)
+
+    @transaction.atomic
+    def post(self, request):
+        user = User.objects.select_for_update().get(pk=request.user.pk)
+        if user.is_verified:
+            return Response(
+                {"status": False, "message": "Your account is already verified."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            user.validate_verification_details()
+        except ValidationError as err:
+            if hasattr(err, "message_dict"):
+                first_msg = next(iter(err.message_dict.values()))[0]
+            else:
+                first_msg = err.messages[0]
+            return Response(
+                {"status": False, "message": first_msg},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        verification = Verification.objects.select_for_update().filter(user=user).first()
+        if verification is None:
+            verification = Verification.objects.create(user=user, status="pending")
+            data = VerificationSerializer(verification).data
+            data["message"] = "Verification request submitted."
+            return Response(data, status=status.HTTP_201_CREATED)
+
+        if verification.status == "pending":
+            return Response(
+                {"status": False, "message": "Your verification request is already pending review."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        verification.status = "pending"
+        verification.save()
+        data = VerificationSerializer(verification).data
+        data["message"] = "Verification request re-submitted."
+        return Response(data, status=status.HTTP_200_OK)
+
+
+class DeleteAccountAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        username = (request.data.get("username") or "").strip()
+        password = request.data.get("password") or ""
+
+        if username != request.user.username or not request.user.check_password(password):
+            return Response(
+                {"status": False, "message": "Username or password does not match your account."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = request.user
+        logout(request)
+        user.delete()
+        response = Response(
+            {"status": True, "message": "Your account has been permanently deleted."},
+            status=status.HTTP_200_OK,
+        )
+        response.delete_cookie("last_login")
+        return response

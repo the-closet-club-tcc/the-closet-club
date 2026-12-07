@@ -10,4 +10,5 @@ urlpatterns = [
     path("users/<str:username>/", api_views.PublicProfileAPIView.as_view(), name="api_public_profile"),
     path("users/<str:username>/reviews/", api_views.UserReviewsAPIView.as_view(), name="api_user_reviews"),
     path("verification/", api_views.VerificationStatusAPIView.as_view(), name="api_verification_status"),
+    path("delete/", api_views.DeleteAccountAPIView.as_view(), name="api_delete_account"),
 ]
