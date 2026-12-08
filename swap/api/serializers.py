@@ -13,6 +13,15 @@ class SwapItemSerializer(serializers.ModelSerializer):
 
 
 class SwapRequestSerializer(serializers.ModelSerializer):
+    has_reviewed = serializers.SerializerMethodField()
+
+    def get_has_reviewed(self, proposal):
+        request = self.context.get('request')
+        if request is None:
+            return False
+        return (proposal.review_links.filter(reviewer=request.user).exists()
+                or proposal.reviews.filter(pemberi_review=request.user).exists())
+
     top_up_summary = serializers.CharField(read_only=True)
     sender_username = serializers.CharField(source='sender.username', read_only=True)
     recipient_username = serializers.CharField(source='recipient.username', read_only=True)
@@ -29,6 +38,10 @@ class SwapRequestSerializer(serializers.ModelSerializer):
             'requested_item',
             'status',
             'created_at',
+            'cancellation_requested_by',
+            'sender_confirmed_at',
+            'recipient_confirmed_at',
+            'has_reviewed',
             'top_up_payer',
             'top_up_amount',
             'top_up_summary',
