@@ -1932,3 +1932,45 @@ class SwapMobileAPITests(SwapTestBase):
         self.assertEqual(self.client.post(remove_url).status_code, 200)
         self.proposal.refresh_from_db()
         self.assertEqual(self.proposal.status, SwapRequest.Status.COUNTERED)
+
+class SwapInterestDetailAPITests(SwapTestBase):
+    def setUp(self):
+        self.client.force_login(self.viewer)
+        self.item = self.items[Clothing.Status.BARTER]
+        self.interest = Interest.objects.create(user=self.viewer, item=self.item)
+        self.url = reverse('swap:api_swap_interests')
+
+    def test_saved_piece_exposes_description_and_availability(self):
+        entry = self.client.get(self.url).json()[0]
+        self.assertTrue(entry['available'])
+        self.assertIsNone(entry['active_request_id'])
+        self.assertEqual(entry['item']['description'], self.item.description)
+
+    def test_only_own_active_request_is_exposed(self):
+        other = get_user_model().objects.create_user(username='other_interested_user')
+        SwapRequest.objects.create(sender=other, recipient=self.owner, requested_item=self.item)
+        self.assertIsNone(self.client.get(self.url).json()[0]['active_request_id'])
+        proposal = SwapRequest.objects.create(sender=self.viewer, recipient=self.owner,
+            requested_item=self.item, status=SwapRequest.Status.COUNTERED)
+        entry = self.client.get(self.url).json()[0]
+        self.assertEqual(entry['active_request_id'], proposal.pk)
+        self.assertEqual(entry['active_request_status'], 'countered')
+
+    def test_reserved_piece_is_not_available(self):
+        other = get_user_model().objects.create_user(username='reserved_piece_user')
+        SwapRequest.objects.create(sender=other, recipient=self.owner,
+            requested_item=self.item, offered_item=self.own_item, status=SwapRequest.Status.ACCEPTED)
+        self.assertFalse(self.client.get(self.url).json()[0]['available'])
+
+    def test_personal_and_swapped_saved_pieces_are_not_available(self):
+        for status in (Clothing.Status.PERSONAL, Clothing.Status.SWAPPED):
+            self.item.status = status
+            self.item.save(update_fields=['status'])
+            self.assertFalse(self.client.get(self.url).json()[0]['available'])
+
+    def test_cancelled_request_does_not_prevent_new_request(self):
+        SwapRequest.objects.create(sender=self.viewer, recipient=self.owner,
+            requested_item=self.item, status=SwapRequest.Status.CANCELLED)
+        entry = self.client.get(self.url).json()[0]
+        self.assertTrue(entry['available'])
+        self.assertIsNone(entry['active_request_id'])
