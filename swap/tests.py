@@ -1578,3 +1578,187 @@ class SwapReviewMigrationTests(SwapTestBase):
             self.migrate_reviews()
         self.review.refresh_from_db()
         self.assertIsNone(self.review.swap_request_id)
+
+
+class SwapMobileAPITests(SwapTestBase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+        self.api = APIClient(enforce_csrf_checks=True)
+        self.api.force_login(self.viewer)
+        self.items_url = '/swap/api/items/'
+        self.create_url = '/swap/api/requests/'
+
+    def send_request(self, item):
+        return self.api.post(self.create_url, {'requested_item': item.pk}, format='json')
+
+    def test_guests_cannot_list_or_create(self):
+        self.api.logout()
+        self.assertIn(self.api.get(self.items_url).status_code, [401, 403])
+        self.assertIn(self.send_request(self.items[Clothing.Status.BARTER]).status_code, [401, 403])
+        self.assertFalse(SwapRequest.objects.exists())
+
+    def test_catalog_only_includes_available_other_users_pieces(self):
+        response = self.api.get(self.items_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertCountEqual([item['id'] for item in response.data], [
+            self.items[Clothing.Status.BARTER].pk,
+            self.items[Clothing.Status.TOP_UP].pk,
+        ])
+        self.assertEqual(response.data[0]['owner'], self.owner.username)
+
+    def test_create_reuses_web_logic_and_creates_chat_card(self):
+        response = self.send_request(self.items[Clothing.Status.BARTER])
+        self.assertEqual(response.status_code, 201)
+        proposal = SwapRequest.objects.get()
+        self.assertEqual(proposal.sender, self.viewer)
+        self.assertEqual(proposal.recipient, self.owner)
+        self.assertEqual(proposal.status, SwapRequest.Status.PENDING)
+        self.assertTrue(Interest.objects.filter(user=self.viewer, item=proposal.requested_item).exists())
+        self.assertTrue(Message.objects.filter(swap_request=proposal).exists())
+
+    def test_duplicate_request_returns_existing_proposal(self):
+        first = self.send_request(self.items[Clothing.Status.BARTER])
+        second = self.send_request(self.items[Clothing.Status.BARTER])
+        self.assertEqual(second.status_code, 200)
+        self.assertFalse(second.data['created'])
+        self.assertEqual(first.data['request']['id'], second.data['request']['id'])
+        self.assertEqual(SwapRequest.objects.count(), 1)
+
+    def test_own_private_and_missing_items_are_rejected(self):
+        for item in [self.own_item, self.items[Clothing.Status.PERSONAL], self.items[Clothing.Status.SWAPPED]]:
+            with self.subTest(item=item.pk):
+                self.assertEqual(self.send_request(item).status_code, 400)
+        self.assertEqual(self.api.post(self.create_url, {'requested_item': 999999}, format='json').status_code, 400)
+        self.assertFalse(SwapRequest.objects.exists())
+
+    def test_invalid_payload_is_rejected(self):
+        for payload in [{}, {'requested_item': 'abc'}, {'requested_item': -1}]:
+            self.assertEqual(self.api.post(self.create_url, payload, format='json').status_code, 400)
+
+    def test_blocking_in_either_direction_hides_and_prevents_requests(self):
+        for blocker, blocked in [(self.viewer, self.owner), (self.owner, self.viewer)]:
+            block = Block.objects.create(blocker=blocker, blocked=blocked)
+            self.assertEqual(self.api.get(self.items_url).data, [])
+            self.assertEqual(self.send_request(self.items[Clothing.Status.BARTER]).status_code, 403)
+            block.delete()
+        self.assertFalse(SwapRequest.objects.exists())
+
+    def test_reserved_piece_is_hidden_and_cannot_be_requested(self):
+        third = get_user_model().objects.create_user(username='swap_third')
+        SwapRequest.objects.create(
+            sender=third, recipient=self.owner,
+            requested_item=self.items[Clothing.Status.BARTER],
+            status=SwapRequest.Status.ACCEPTED,
+        )
+        ids = [item['id'] for item in self.api.get(self.items_url).data]
+        self.assertNotIn(self.items[Clothing.Status.BARTER].pk, ids)
+        self.assertEqual(self.send_request(self.items[Clothing.Status.BARTER]).status_code, 400)
+
+
+
+class SwapCounterOfferAPITests(SwapTestBase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+        from swap.views import _send_request
+        self.proposal, _ = _send_request(self.viewer, self.items[Clothing.Status.BARTER].pk)
+        self.api = APIClient(enforce_csrf_checks=True)
+        self.api.force_login(self.owner)
+        self.url = f'/swap/api/requests/{self.proposal.pk}/counter/'
+
+    def submit(self, **terms):
+        return self.api.post(self.url, {'offered_item': self.own_item.pk, **terms}, format='json')
+
+    def test_recipient_sees_only_available_sender_items(self):
+        Clothing.objects.create(owner=self.viewer, name='Private', status='personal', photo='private.jpg')
+        response = self.api.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item['id'] for item in response.data['items']], [self.own_item.pk])
+        self.assertEqual(response.data['requested_item']['id'], self.proposal.requested_item_id)
+        self.assertEqual(response.data['sender_username'], self.viewer.username)
+
+    def test_only_recipient_can_read_or_submit(self):
+        stranger = get_user_model().objects.create_user(username='counter_stranger')
+        for user in [self.viewer, stranger]:
+            self.api.force_login(user)
+            self.assertEqual(self.api.get(self.url).status_code, 404)
+            self.assertEqual(self.submit().status_code, 404)
+        self.api.logout()
+        self.assertIn(self.api.get(self.url).status_code, [401, 403])
+        self.assertIn(self.submit().status_code, [401, 403])
+
+    def test_offer_updates_shared_swap_and_chat_without_csrf_token(self):
+        response = self.submit()
+        self.assertEqual(response.status_code, 200)
+        self.proposal.refresh_from_db()
+        self.assertEqual(self.proposal.status, 'countered')
+        self.assertEqual(self.proposal.offered_item, self.own_item)
+        self.assertIsNotNone(self.proposal.countered_at)
+        self.assertEqual(Message.objects.filter(swap_request=self.proposal).count(), 1)
+        self.assertTrue(Message.objects.filter(content__contains='proposed My own shirt').exists())
+        self.client.force_login(self.viewer)
+        response = self.client.get(reverse('swap:requests_outgoing'))
+        self.assertContains(response, self.own_item.name)
+
+    def test_retry_cannot_overwrite_offer(self):
+        self.assertEqual(self.submit().status_code, 200)
+        for status in ['countered', 'accepted', 'in_progress', 'declined', 'cancelled', 'completed']:
+            SwapRequest.objects.filter(pk=self.proposal.pk).update(status=status)
+            self.assertEqual(self.api.get(self.url).status_code, 409)
+            self.assertEqual(self.submit(top_up_payer='recipient', top_up_amount=50000).status_code, 409)
+        self.proposal.refresh_from_db()
+        self.assertEqual(self.proposal.top_up_payer, 'none')
+
+    def test_blocking_in_either_direction_prevents_counter_offer(self):
+        for blocker, blocked in [(self.viewer, self.owner), (self.owner, self.viewer)]:
+            block = Block.objects.create(blocker=blocker, blocked=blocked)
+            self.assertEqual(self.api.get(self.url).status_code, 403)
+            self.assertEqual(self.submit().status_code, 403)
+            block.delete()
+
+    def test_wrong_owner_private_and_nonexistent_offers_are_rejected(self):
+        private = Clothing.objects.create(owner=self.viewer, name='Private', status='personal', photo='private.jpg')
+        for item_id in [self.proposal.requested_item_id, private.pk, 999999, 'abc', None]:
+            self.assertEqual(self.submit(offered_item=item_id).status_code, 400)
+        self.assertEqual(self.api.post(self.url, {}, format='json').status_code, 400)
+
+    def test_reserved_sender_item_is_hidden_and_rejected(self):
+        other = get_user_model().objects.create_user(username='reservation_owner')
+        SwapRequest.objects.create(sender=other, recipient=self.viewer, requested_item=self.own_item, status='accepted')
+        self.assertEqual(self.api.get(self.url).data['items'], [])
+        self.assertEqual(self.submit().status_code, 400)
+
+    def test_requested_item_must_remain_available(self):
+        self.items[Clothing.Status.BARTER].status = Clothing.Status.PERSONAL
+        self.items[Clothing.Status.BARTER].save(update_fields=['status'])
+        self.assertEqual(self.api.get(self.url).status_code, 400)
+        self.assertEqual(self.submit().status_code, 400)
+        self.items[Clothing.Status.BARTER].delete()
+        self.assertEqual(self.api.get(self.url).status_code, 400)
+        self.assertEqual(self.submit().status_code, 400)
+
+    def test_reserved_requested_item_is_rejected(self):
+        other = get_user_model().objects.create_user(username='reservation_sender')
+        SwapRequest.objects.create(sender=other, recipient=self.owner, requested_item=self.proposal.requested_item, status='accepted')
+        self.assertEqual(self.api.get(self.url).status_code, 400)
+        self.assertEqual(self.submit().status_code, 400)
+
+    def test_top_up_terms_are_validated(self):
+        self.assertEqual(self.submit(top_up_payer='sender', top_up_amount=50000).status_code, 400)
+        self.own_item.status = Clothing.Status.TOP_UP
+        self.own_item.save(update_fields=['status'])
+        for payer, amount in [('sender', None), ('sender', 0), ('sender', '1.5'), ('none', 1000), ('outsider', 1000)]:
+            self.assertEqual(self.submit(top_up_payer=payer, top_up_amount=amount).status_code, 400)
+        for payer in ['sender', 'recipient']:
+            self.assertEqual(self.submit(top_up_payer=payer, top_up_amount='50000').status_code, 200)
+            self.proposal.refresh_from_db()
+            self.assertEqual(self.proposal.top_up_payer, payer)
+            self.assertEqual(self.proposal.top_up_amount, Decimal('50000'))
+            SwapRequest.objects.filter(pk=self.proposal.pk).update(status='pending')
+
+    def test_chat_failure_rolls_back_counter_offer(self):
+        with patch('swap.views._sync_swap_chat', side_effect=RuntimeError('Chat unavailable')):
+            with self.assertRaises(RuntimeError):
+                self.submit()
+        self.proposal.refresh_from_db()
+        self.assertEqual(self.proposal.status, 'pending')
+        self.assertIsNone(self.proposal.offered_item)
