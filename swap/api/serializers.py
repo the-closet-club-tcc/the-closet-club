@@ -8,7 +8,7 @@ class SwapItemSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Clothing
-        fields = ['id', 'name', 'photo', 'size', 'condition', 'status', 'owner']
+        fields = ['id', 'name', 'photo', 'size', 'condition', 'description', 'status', 'owner']
         read_only_fields = fields
 
 

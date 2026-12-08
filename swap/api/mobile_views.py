@@ -9,6 +9,7 @@ from accounts.forms import ReviewForm
 from chat.api.authentication import CsrfExemptSessionAuthentication
 from chat.models import Block
 from swap.models import Interest, SwapRequest
+from swap.availability import ACTIVE_STATUSES, available_swap_items
 from swap.views import review_swap, update_request_status
 from .serializers import SwapItemSerializer, SwapRequestSerializer
 
@@ -75,12 +76,22 @@ class SwapInterestListAPIView(SwapMobileAPIView):
         interests = Interest.objects.filter(user=request.user).exclude(
             item__owner_id__in=blocked_ids,
         ).select_related('item__owner')
-        return Response([
-            {'id': interest.pk, 'item': SwapItemSerializer(
-                interest.item, context={'request': request},
-            ).data}
-            for interest in interests
-        ])
+        available_ids = set(available_swap_items().exclude(owner=request.user).values_list('pk', flat=True))
+        active_requests = {
+            proposal.requested_item_id: proposal
+            for proposal in SwapRequest.objects.filter(sender=request.user, status__in=ACTIVE_STATUSES)
+        }
+        entries = []
+        for interest in interests:
+            active = active_requests.get(interest.item_id)
+            entries.append({
+                'id': interest.pk,
+                'item': SwapItemSerializer(interest.item, context={'request': request}).data,
+                'available': interest.item_id in available_ids,
+                'active_request_id': active.pk if active else None,
+                'active_request_status': active.status if active else None,
+            })
+        return Response(entries)
 
 
 class SwapInterestRemoveAPIView(SwapMobileAPIView):
