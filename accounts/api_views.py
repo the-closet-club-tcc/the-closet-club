@@ -7,12 +7,18 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework import generics, status
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import Review, User, Verification
 from .serializers import ReviewSerializer, UserSerializer, VerificationSerializer
+
+
+class CsrfExemptSessionAuthentication(SessionAuthentication):
+    def enforce_csrf(self, request):
+        return
 
 
 class RegisterAPIView(APIView):
@@ -120,6 +126,7 @@ class LoginAPIView(APIView):
 @method_decorator(csrf_exempt, name="dispatch")
 class LogoutAPIView(APIView):
     permission_classes = [AllowAny]
+    authentication_classes = []
 
     def post(self, request):
         logout(request)
@@ -146,6 +153,7 @@ class PublicProfileAPIView(generics.RetrieveAPIView):
 
 class CurrentUserProfileAPIView(generics.RetrieveUpdateAPIView):
     serializer_class = UserSerializer
+    authentication_classes = [CsrfExemptSessionAuthentication]
     permission_classes = [IsAuthenticated]
 
     def get_object(self):
@@ -165,6 +173,7 @@ class UserReviewsAPIView(generics.ListAPIView):
 
 
 class VerificationStatusAPIView(APIView):
+    authentication_classes = [CsrfExemptSessionAuthentication]
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -221,6 +230,7 @@ class VerificationStatusAPIView(APIView):
 
 
 class DeleteAccountAPIView(APIView):
+    authentication_classes = [CsrfExemptSessionAuthentication]
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
