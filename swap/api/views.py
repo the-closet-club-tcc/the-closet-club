@@ -26,9 +26,9 @@ class IncomingSwapRequestAPIView(APIView):
     def get(self, request):
         swaps = SwapRequest.objects.filter(
             recipient=request.user
-        )
+        ).select_related('sender', 'recipient', 'offered_item__owner', 'requested_item__owner')
 
-        serializer = SwapRequestSerializer(swaps, many=True)
+        serializer = SwapRequestSerializer(swaps, many=True, context={'request': request})
         return Response(serializer.data)
 
 
@@ -38,9 +38,9 @@ class OutgoingSwapRequestAPIView(APIView):
     def get(self, request):
         swaps = SwapRequest.objects.filter(
             sender=request.user
-        )
+        ).select_related('sender', 'recipient', 'offered_item__owner', 'requested_item__owner')
 
-        serializer = SwapRequestSerializer(swaps, many=True)
+        serializer = SwapRequestSerializer(swaps, many=True, context={'request': request})
         return Response(serializer.data)
 
 
@@ -78,7 +78,7 @@ class CreateSwapRequestAPIView(APIView):
             return Response({'detail': str(error)}, status=400)
         return Response({
             'created': created,
-            'request': SwapRequestSerializer(proposal).data,
+            'request': SwapRequestSerializer(proposal, context={'request': request}).data,
         }, status=201 if created else 200)
 
 
@@ -127,4 +127,4 @@ class CounterOfferAPIView(APIView):
             return Response({'detail': str(error)}, status=409)
         except ValidationError as error:
             return Response({'detail': ' '.join(error.messages), 'errors': error.message_dict}, status=400)
-        return Response(SwapRequestSerializer(proposal).data)
+        return Response(SwapRequestSerializer(proposal, context={'request': request}).data)

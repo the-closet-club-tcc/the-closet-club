@@ -1762,3 +1762,173 @@ class SwapCounterOfferAPITests(SwapTestBase):
         self.proposal.refresh_from_db()
         self.assertEqual(self.proposal.status, 'pending')
         self.assertIsNone(self.proposal.offered_item)
+
+
+class SwapRequestDetailAPITests(SwapTestBase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+        self.api = APIClient()
+        self.proposal = SwapRequest.objects.create(
+            sender=self.viewer, recipient=self.owner,
+            requested_item=self.items[Clothing.Status.BARTER],
+            offered_item=self.own_item,
+        )
+
+    def test_both_directions_include_names_and_item_details_without_changing_ids(self):
+        for user, direction in [(self.viewer, 'outgoing'), (self.owner, 'incoming')]:
+            self.api.force_login(user)
+            response = self.api.get(f'/swap/api/requests/{direction}/')
+            self.assertEqual(response.status_code, 200)
+            data = response.data[0]
+            self.assertEqual(data['sender'], self.viewer.pk)
+            self.assertEqual(data['recipient'], self.owner.pk)
+            self.assertEqual(data['sender_username'], self.viewer.username)
+            self.assertEqual(data['recipient_username'], self.owner.username)
+            for field, item in [('requested_item', self.proposal.requested_item), ('offered_item', self.own_item)]:
+                self.assertEqual(data[field], item.pk)
+                detail = data[f'{field}_detail']
+                self.assertEqual(detail['id'], item.pk)
+                self.assertEqual(detail['name'], item.name)
+                self.assertEqual(detail['owner'], item.owner.username)
+                self.assertTrue(detail['photo'].startswith(('http://', 'https://')))
+                self.assertEqual(detail['size'], item.size)
+
+    def test_unselected_or_deleted_items_have_null_details(self):
+        self.api.force_login(self.viewer)
+        self.proposal.offered_item = None
+        self.proposal.save(update_fields=['offered_item'])
+        self.proposal.requested_item.delete()
+        data = self.api.get('/swap/api/requests/outgoing/').data[0]
+        for field in ['requested_item', 'offered_item']:
+            self.assertIsNone(data[field])
+            self.assertIsNone(data[f'{field}_detail'])
+
+    def test_missing_photo_is_null(self):
+        self.api.force_login(self.viewer)
+        self.own_item.photo = ''
+        self.own_item.save(update_fields=['photo'])
+        data = self.api.get('/swap/api/requests/outgoing/').data[0]
+        self.assertIsNone(data['offered_item_detail']['photo'])
+
+    def test_details_are_not_exposed_to_an_unrelated_user(self):
+        outsider = get_user_model().objects.create_user(username='detail_outsider')
+        self.api.force_login(outsider)
+        for direction in ['incoming', 'outgoing']:
+            response = self.api.get(f'/swap/api/requests/{direction}/')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data, [])
+
+    def test_terms_show_the_correct_payer_payee_and_amount(self):
+        self.api.force_login(self.viewer)
+        for payer in ['none', 'sender', 'recipient']:
+            self.proposal.top_up_payer = payer
+            self.proposal.top_up_amount = None if payer == 'none' else Decimal('50000')
+            self.proposal.save(update_fields=['top_up_payer', 'top_up_amount'])
+            for user, direction in [(self.viewer, 'outgoing'), (self.owner, 'incoming')]:
+                self.api.force_login(user)
+                data = self.api.get(f'/swap/api/requests/{direction}/').data[0]
+                if payer == 'none':
+                    expected = 'No top-up. Pieces only.'
+                elif payer == 'sender':
+                    expected = f'{self.viewer.username} pays Rp 50.000 to {self.owner.username}.'
+                else:
+                    expected = f'{self.owner.username} pays Rp 50.000 to {self.viewer.username}.'
+                self.assertEqual(data['top_up_summary'], expected)
+                self.assertTrue(data['created_at'])
+
+
+class SwapMobileAPITests(SwapTestBase):
+    def setUp(self):
+        self.proposal = SwapRequest.objects.create(
+            sender=self.viewer, recipient=self.owner,
+            offered_item=self.own_item,
+            requested_item=self.items[Clothing.Status.BARTER],
+            status=SwapRequest.Status.COUNTERED,
+        )
+
+    def action(self, user, action):
+        self.client.force_login(user)
+        return self.client.post(
+            reverse('swap:api_swap_action', args=[self.proposal.pk, action]),
+            data='{}', content_type='application/json',
+        )
+
+    def test_guest_cannot_act(self):
+        response = self.client.post(reverse('swap:api_swap_action', args=[self.proposal.pk, 'accept']))
+        self.assertIn(response.status_code, (401, 403))
+
+    def test_only_sender_can_accept_counter_offer(self):
+        self.assertEqual(self.action(self.owner, 'accept').status_code, 404)
+        response = self.action(self.viewer, 'accept')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['request']['status'], 'accepted')
+
+    def test_nonparticipant_cannot_act_or_review(self):
+        stranger = get_user_model().objects.create_user(username='mobile_stranger')
+        self.assertEqual(self.action(stranger, 'cancel').status_code, 404)
+        self.client.force_login(stranger)
+        self.assertEqual(self.client.post(reverse('swap:api_swap_review', args=[self.proposal.pk]),
+            {'rating': '5', 'komentar': 'Good swap.'}).status_code, 404)
+
+    def test_full_exchange_requires_both_confirmations(self):
+        self.action(self.viewer, 'accept')
+        self.assertEqual(self.action(self.owner, 'start').json()['request']['status'], 'in_progress')
+        first = self.action(self.viewer, 'complete').json()['request']
+        self.assertEqual(first['status'], 'in_progress')
+        self.assertIsNotNone(first['sender_confirmed_at'])
+        final = self.action(self.owner, 'complete').json()['request']
+        self.assertEqual(final['status'], 'completed')
+        self.own_item.refresh_from_db()
+        self.assertEqual(self.own_item.status, Clothing.Status.SWAPPED)
+
+    def test_cancellation_needs_second_participant(self):
+        self.action(self.viewer, 'accept')
+        first = self.action(self.viewer, 'cancel').json()['request']
+        self.assertEqual(first['status'], 'accepted')
+        self.assertEqual(first['cancellation_requested_by'], self.viewer.pk)
+        second = self.action(self.owner, 'cancel').json()['request']
+        self.assertEqual(second['status'], 'cancelled')
+
+    def test_keep_dismisses_cancellation(self):
+        self.action(self.viewer, 'accept')
+        self.action(self.viewer, 'cancel')
+        response = self.action(self.owner, 'keep').json()['request']
+        self.assertEqual(response['status'], 'accepted')
+        self.assertIsNone(response['cancellation_requested_by'])
+
+    def test_unavailable_piece_returns_conflict(self):
+        self.own_item.status = Clothing.Status.PERSONAL
+        self.own_item.save(update_fields=['status'])
+        self.assertEqual(self.action(self.viewer, 'accept').status_code, 409)
+        self.proposal.refresh_from_db()
+        self.assertEqual(self.proposal.status, SwapRequest.Status.COUNTERED)
+
+    def test_blocked_pair_cannot_accept(self):
+        Block.objects.create(blocker=self.viewer, blocked=self.owner)
+        self.assertEqual(self.action(self.viewer, 'accept').status_code, 403)
+
+    def test_review_requires_completed_swap_and_valid_rating(self):
+        self.client.force_login(self.viewer)
+        url = reverse('swap:api_swap_review', args=[self.proposal.pk])
+        self.assertEqual(self.client.post(url, {'rating': '5', 'komentar': 'Good.'}).status_code, 403)
+        self.proposal.status = SwapRequest.Status.COMPLETED
+        self.proposal.save(update_fields=['status'])
+        self.assertEqual(self.client.post(url, {'rating': '6', 'komentar': 'Good.'}).status_code, 400)
+        response = self.client.post(url, data='{"rating":"5","komentar":"Good swap."}', content_type='application/json')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['request']['has_reviewed'])
+        self.client.post(url, {'rating': '4', 'komentar': 'Second review.'})
+        self.assertEqual(Review.objects.filter(swap_request=self.proposal, pemberi_review=self.viewer).count(), 1)
+
+    def test_interest_list_is_private_and_remove_does_not_cancel_request(self):
+        interest = Interest.objects.create(user=self.viewer, item=self.items[Clothing.Status.BARTER])
+        self.client.force_login(self.owner)
+        self.assertEqual(self.client.get(reverse('swap:api_swap_interests')).json(), [])
+        remove_url = reverse('swap:api_swap_interest_remove', args=[interest.pk])
+        self.assertEqual(self.client.post(remove_url).status_code, 404)
+        self.client.force_login(self.viewer)
+        response = self.client.get(reverse('swap:api_swap_interests')).json()
+        self.assertEqual(response[0]['item']['id'], interest.item_id)
+        self.assertEqual(self.client.post(remove_url).status_code, 200)
+        self.proposal.refresh_from_db()
+        self.assertEqual(self.proposal.status, SwapRequest.Status.COUNTERED)
