@@ -1933,6 +1933,60 @@ class SwapMobileAPITests(SwapTestBase):
         self.proposal.refresh_from_db()
         self.assertEqual(self.proposal.status, SwapRequest.Status.COUNTERED)
 
+    def test_both_participants_review_independently(self):
+        self.proposal.status = SwapRequest.Status.COMPLETED
+        self.proposal.save(update_fields=['status'])
+        url = reverse('swap:api_swap_review', args=[self.proposal.pk])
+        self.client.force_login(self.viewer)
+        self.assertEqual(self.client.post(url, {'rating': '5', 'komentar': 'Good exchange.'}).status_code, 200)
+        self.client.force_login(self.owner)
+        incoming = self.client.get(reverse('swap:api_swap_requests_incoming')).json()[0]
+        self.assertFalse(incoming['has_reviewed'])
+        response = self.client.post(url, {'rating': '4', 'komentar': 'Thanks for the swap.'})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['request']['has_reviewed'])
+        self.assertEqual(Review.objects.filter(swap_request=self.proposal).count(), 2)
+        self.assertTrue(Review.objects.filter(swap_request=self.proposal,
+            pemberi_review=self.owner, penerima_review=self.viewer).exists())
+        self.assertTrue(Review.objects.filter(swap_request=self.proposal,
+            pemberi_review=self.viewer, penerima_review=self.owner).exists())
+
+    def test_pending_cancellation_blocks_completion_until_dismissed(self):
+        self.action(self.viewer, 'accept')
+        self.action(self.viewer, 'start')
+        self.action(self.viewer, 'cancel')
+        self.assertEqual(self.action(self.owner, 'complete').status_code, 409)
+        self.proposal.refresh_from_db()
+        self.assertIsNone(self.proposal.recipient_confirmed_at)
+        self.action(self.owner, 'keep')
+        self.assertEqual(self.action(self.owner, 'complete').status_code, 200)
+        self.proposal.refresh_from_db()
+        self.assertIsNotNone(self.proposal.recipient_confirmed_at)
+
+    def test_repeating_cancellation_does_not_approve_own_request(self):
+        self.action(self.viewer, 'accept')
+        self.action(self.viewer, 'cancel')
+        response = self.action(self.viewer, 'cancel').json()['request']
+        self.assertEqual(response['status'], 'accepted')
+        self.assertEqual(response['cancellation_requested_by'], self.viewer.pk)
+        self.assertEqual(self.action(self.owner, 'cancel').json()['request']['status'], 'cancelled')
+        from swap.availability import available_swap_items
+        self.assertTrue(available_swap_items().filter(pk=self.own_item.pk).exists())
+        self.assertTrue(available_swap_items().filter(pk=self.proposal.requested_item_id).exists())
+
+    def test_repeated_receipt_confirmation_keeps_original_timestamp(self):
+        self.action(self.viewer, 'accept')
+        self.action(self.viewer, 'start')
+        first = self.action(self.viewer, 'complete').json()['request']
+        repeated = self.action(self.viewer, 'complete').json()['request']
+        self.assertEqual(first['sender_confirmed_at'], repeated['sender_confirmed_at'])
+        self.assertEqual(repeated['status'], 'in_progress')
+
+    def test_unknown_action_is_rejected_without_changing_status(self):
+        self.assertEqual(self.action(self.viewer, 'unknown').status_code, 400)
+        self.proposal.refresh_from_db()
+        self.assertEqual(self.proposal.status, SwapRequest.Status.COUNTERED)
+
 class SwapInterestDetailAPITests(SwapTestBase):
     def setUp(self):
         self.client.force_login(self.viewer)
