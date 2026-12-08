@@ -1762,3 +1762,76 @@ class SwapCounterOfferAPITests(SwapTestBase):
         self.proposal.refresh_from_db()
         self.assertEqual(self.proposal.status, 'pending')
         self.assertIsNone(self.proposal.offered_item)
+
+
+class SwapRequestDetailAPITests(SwapTestBase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+        self.api = APIClient()
+        self.proposal = SwapRequest.objects.create(
+            sender=self.viewer, recipient=self.owner,
+            requested_item=self.items[Clothing.Status.BARTER],
+            offered_item=self.own_item,
+        )
+
+    def test_both_directions_include_names_and_item_details_without_changing_ids(self):
+        for user, direction in [(self.viewer, 'outgoing'), (self.owner, 'incoming')]:
+            self.api.force_login(user)
+            response = self.api.get(f'/swap/api/requests/{direction}/')
+            self.assertEqual(response.status_code, 200)
+            data = response.data[0]
+            self.assertEqual(data['sender'], self.viewer.pk)
+            self.assertEqual(data['recipient'], self.owner.pk)
+            self.assertEqual(data['sender_username'], self.viewer.username)
+            self.assertEqual(data['recipient_username'], self.owner.username)
+            for field, item in [('requested_item', self.proposal.requested_item), ('offered_item', self.own_item)]:
+                self.assertEqual(data[field], item.pk)
+                detail = data[f'{field}_detail']
+                self.assertEqual(detail['id'], item.pk)
+                self.assertEqual(detail['name'], item.name)
+                self.assertEqual(detail['owner'], item.owner.username)
+                self.assertTrue(detail['photo'].startswith(('http://', 'https://')))
+                self.assertEqual(detail['size'], item.size)
+
+    def test_unselected_or_deleted_items_have_null_details(self):
+        self.api.force_login(self.viewer)
+        self.proposal.offered_item = None
+        self.proposal.save(update_fields=['offered_item'])
+        self.proposal.requested_item.delete()
+        data = self.api.get('/swap/api/requests/outgoing/').data[0]
+        for field in ['requested_item', 'offered_item']:
+            self.assertIsNone(data[field])
+            self.assertIsNone(data[f'{field}_detail'])
+
+    def test_missing_photo_is_null(self):
+        self.api.force_login(self.viewer)
+        self.own_item.photo = ''
+        self.own_item.save(update_fields=['photo'])
+        data = self.api.get('/swap/api/requests/outgoing/').data[0]
+        self.assertIsNone(data['offered_item_detail']['photo'])
+
+    def test_details_are_not_exposed_to_an_unrelated_user(self):
+        outsider = get_user_model().objects.create_user(username='detail_outsider')
+        self.api.force_login(outsider)
+        for direction in ['incoming', 'outgoing']:
+            response = self.api.get(f'/swap/api/requests/{direction}/')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data, [])
+
+    def test_terms_show_the_correct_payer_payee_and_amount(self):
+        self.api.force_login(self.viewer)
+        for payer in ['none', 'sender', 'recipient']:
+            self.proposal.top_up_payer = payer
+            self.proposal.top_up_amount = None if payer == 'none' else Decimal('50000')
+            self.proposal.save(update_fields=['top_up_payer', 'top_up_amount'])
+            for user, direction in [(self.viewer, 'outgoing'), (self.owner, 'incoming')]:
+                self.api.force_login(user)
+                data = self.api.get(f'/swap/api/requests/{direction}/').data[0]
+                if payer == 'none':
+                    expected = 'No top-up. Pieces only.'
+                elif payer == 'sender':
+                    expected = f'{self.viewer.username} pays Rp 50.000 to {self.owner.username}.'
+                else:
+                    expected = f'{self.owner.username} pays Rp 50.000 to {self.viewer.username}.'
+                self.assertEqual(data['top_up_summary'], expected)
+                self.assertTrue(data['created_at'])
