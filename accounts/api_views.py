@@ -1,5 +1,7 @@
+import base64
 from django.contrib.auth import authenticate, login, logout
 from django.core.exceptions import ValidationError
+from django.core.files.base import ContentFile
 from django.core.validators import validate_email
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -160,6 +162,25 @@ class CurrentUserProfileAPIView(generics.RetrieveUpdateAPIView):
         return self.request.user
 
     def post(self, request, *args, **kwargs):
+        foto_b64 = request.data.get("foto_profil_base64")
+        if foto_b64:
+            if ";base64," in foto_b64:
+                foto_b64 = foto_b64.split(";base64,", 1)[1]
+            filename = (request.data.get("foto_profil_name") or "profile.jpg").strip() or "profile.jpg"
+            decoded_file = base64.b64decode(foto_b64)
+            user = self.get_object()
+            user.foto_profil.save(filename, ContentFile(decoded_file), save=True)
+
+            data = {
+                k: v
+                for k, v in request.data.items()
+                if k not in ("foto_profil_base64", "foto_profil_name")
+            }
+            serializer = self.get_serializer(user, data=data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            self.perform_update(serializer)
+            return Response(serializer.data)
+
         return self.partial_update(request, *args, **kwargs)
 
 
