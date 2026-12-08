@@ -1,3 +1,5 @@
+from datetime import timedelta
+from django.utils import timezone
 from rest_framework import serializers
 from .models import Review, User, Verification
 
@@ -5,6 +7,7 @@ from .models import Review, User, Verification
 class ReviewSerializer(serializers.ModelSerializer):
     pemberi_username = serializers.CharField(source="pemberi_review.username", read_only=True)
     penerima_username = serializers.CharField(source="penerima_review.username", read_only=True)
+    can_edit = serializers.SerializerMethodField()
 
     class Meta:
         model = Review
@@ -16,6 +19,7 @@ class ReviewSerializer(serializers.ModelSerializer):
             "rating",
             "komentar",
             "tanggal",
+            "can_edit",
         ]
         read_only_fields = [
             "id",
@@ -23,7 +27,18 @@ class ReviewSerializer(serializers.ModelSerializer):
             "penerima_username",
             "swap_request",
             "tanggal",
+            "can_edit",
         ]
+
+    def get_can_edit(self, obj):
+        request = self.context.get("request")
+        if request is None or not request.user.is_authenticated:
+            return False
+        now = timezone.now()
+        return (
+            obj.pemberi_review_id == request.user.pk
+            and obj.tanggal <= now <= obj.tanggal + timedelta(hours=24)
+        )
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -66,7 +81,7 @@ class UserSerializer(serializers.ModelSerializer):
 
     def get_reviews_given(self, obj):
         qs = obj.reviews_given.select_related("penerima_review").order_by("-tanggal", "-pk")
-        return ReviewSerializer(qs, many=True).data
+        return ReviewSerializer(qs, many=True, context=self.context).data
 
 
 class VerificationSerializer(serializers.ModelSerializer):
