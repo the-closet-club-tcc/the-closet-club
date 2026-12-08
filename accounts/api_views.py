@@ -273,46 +273,57 @@ class DeleteAccountAPIView(APIView):
         )
         response.delete_cookie("last_login")
         return response
-    
+
+
+
+
+
+@method_decorator(csrf_exempt, name="dispatch")
 class EditReviewAPIView(APIView):
-    authentication_classes = [CsrfExemptSessionAuthentication]
+    authentication_classes = [CsrfExemptSessionAuthentication, BasicAuthentication]
     permission_classes = [IsAuthenticated]
 
     @transaction.atomic
     def post(self, request, review_id):
-        review = get_object_or_404(
-            Review.objects.select_for_update(),
-            pk=review_id,
-            pemberi_review=request.user,
-        )
-
-        now = timezone.now()
-        if now < review.tanggal or now > review.tanggal + timedelta(hours=24):
-            return Response(
-                {
-                    "status": False,
-                    "message": "Reviews can only be edited within 24 hours of submission.",
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+        try:
+            review = get_object_or_404(
+                Review.objects.select_for_update(),
+                pk=review_id,
+                pemberi_review=request.user,
             )
 
-        serializer = ReviewSerializer(
-            review,
-            data=request.data,
-            partial=True,
-            context={"request": request},
-        )
-        if not serializer.is_valid():
+            now = timezone.now()
+            if now < review.tanggal or now > review.tanggal + timedelta(hours=24):
+                return Response(
+                    {
+                        "status": False,
+                        "message": "Reviews can only be edited within 24 hours of submission.",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            serializer = ReviewSerializer(
+                review,
+                data=request.data,
+                partial=True,
+                context={"request": request},
+            )
+            if not serializer.is_valid():
+                return Response(
+                    {
+                        "status": False,
+                        "message": f"Invalid data: {serializer.errors}",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            serializer.save()
+            data = serializer.data
+            data["status"] = True
+            data["message"] = "Your review has been updated."
+            return Response(data, status=status.HTTP_200_OK)
+        except Exception as e:
             return Response(
-                {
-                    "status": False,
-                    "message": "Please choose a valid rating (1-5) and try again.",
-                },
+                {"status": False, "message": f"Server error: {str(e)}"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-
-        serializer.save()
-        data = serializer.data
-        data["status"] = True
-        data["message"] = "Your review has been updated."
-        return Response(data, status=status.HTTP_200_OK)
