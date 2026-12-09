@@ -7,21 +7,23 @@ from chat.models import Block
 from chat.api.authentication import CsrfExemptSessionAuthentication
 from swap.availability import available_swap_items
 from swap.views import _apply_counter_offer, _send_request
-from swap.forms import CounterOfferForm
 from chat.services import users_blocked
-from swap.api.serializers import CreateSwapRequestSerializer, SwapItemSerializer
+from swap.api.serializers import (
+    CounterOfferInputSerializer, CreateSwapRequestSerializer, SwapItemSerializer,
+)
 
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
+from .permissions import SwapBrowserOriginPermission
 from swap.models import SwapRequest
 from swap.api.serializers import SwapRequestSerializer
 
 
 class IncomingSwapRequestAPIView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, SwapBrowserOriginPermission]
 
     def get(self, request):
         swaps = SwapRequest.objects.filter(
@@ -33,7 +35,7 @@ class IncomingSwapRequestAPIView(APIView):
 
 
 class OutgoingSwapRequestAPIView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, SwapBrowserOriginPermission]
 
     def get(self, request):
         swaps = SwapRequest.objects.filter(
@@ -45,7 +47,7 @@ class OutgoingSwapRequestAPIView(APIView):
 
 
 class SwapItemListAPIView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, SwapBrowserOriginPermission]
 
     def get(self, request):
         blocked = Block.objects.filter(
@@ -63,7 +65,7 @@ class SwapItemListAPIView(APIView):
 
 class CreateSwapRequestAPIView(APIView):
     authentication_classes = [CsrfExemptSessionAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, SwapBrowserOriginPermission]
 
     def post(self, request):
         serializer = CreateSwapRequestSerializer(data=request.data)
@@ -84,7 +86,7 @@ class CreateSwapRequestAPIView(APIView):
 
 class CounterOfferAPIView(APIView):
     authentication_classes = [CsrfExemptSessionAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, SwapBrowserOriginPermission]
 
     def _proposal(self, request, pk):
         proposal = get_object_or_404(
@@ -115,14 +117,16 @@ class CounterOfferAPIView(APIView):
         proposal = self._proposal(request, pk)
         if proposal.status != SwapRequest.Status.PENDING:
             return Response({'detail': 'This request has already been updated.'}, status=409)
-        form = CounterOfferForm(request.data, proposal=proposal)
-        if not form.is_valid():
+        serializer = CounterOfferInputSerializer(
+            data=request.data, context={'proposal': proposal},
+        )
+        if not serializer.is_valid():
             return Response({
-                'detail': ' '.join(message for errors in form.errors.values() for message in errors),
-                'errors': form.errors,
+                'detail': ' '.join(str(message) for errors in serializer.errors.values() for message in errors),
+                'errors': serializer.errors,
             }, status=400)
         try:
-            proposal = _apply_counter_offer(proposal, request.user, form.cleaned_data)
+            proposal = _apply_counter_offer(proposal, request.user, serializer.validated_data)
         except ValueError as error:
             return Response({'detail': str(error)}, status=409)
         except ValidationError as error:
