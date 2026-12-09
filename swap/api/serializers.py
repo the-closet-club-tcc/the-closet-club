@@ -1,6 +1,8 @@
 from rest_framework import serializers
 from closet.models import Clothing
 from swap.models import SwapRequest
+from swap.forms import CounterOfferForm
+from accounts.forms import ReviewForm
 
 
 class SwapItemSerializer(serializers.ModelSerializer):
@@ -55,3 +57,33 @@ class SwapRequestSerializer(serializers.ModelSerializer):
 
 class CreateSwapRequestSerializer(serializers.Serializer):
     requested_item = serializers.IntegerField(min_value=1)
+
+
+class CounterOfferInputSerializer(serializers.Serializer):
+    offered_item = serializers.IntegerField(min_value=1)
+    top_up_payer = serializers.ChoiceField(
+        choices=SwapRequest.TopUpPayer.choices,
+        required=False, allow_blank=True, default=SwapRequest.TopUpPayer.NONE,
+    )
+    top_up_amount = serializers.DecimalField(
+        max_digits=12, decimal_places=0, min_value=1,
+        required=False, allow_null=True,
+    )
+
+    def validate(self, attrs):
+        # Reuse the website's availability, ownership, and top-up rules.
+        form = CounterOfferForm(attrs, proposal=self.context['proposal'])
+        if not form.is_valid():
+            raise serializers.ValidationError(form.errors)
+        return form.cleaned_data
+
+
+class SwapReviewInputSerializer(serializers.Serializer):
+    rating = serializers.ChoiceField(choices=[str(value) for value in range(1, 6)])
+    komentar = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+    def validate(self, attrs):
+        form = ReviewForm(attrs)
+        if not form.is_valid():
+            raise serializers.ValidationError(form.errors)
+        return form.cleaned_data

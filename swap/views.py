@@ -11,7 +11,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 from django.utils import timezone
 
 from closet.models import Clothing
-from chat.models import Conversation
+from chat.models import Block, Conversation
 from chat.services import ensure_swap_card, post_swap_update, users_blocked
 from accounts.forms import ReviewForm
 from accounts.models import Review
@@ -19,6 +19,13 @@ from accounts.models import Review
 from .forms import CounterOfferForm
 from .models import Interest, SwapRequest, SwapReview
 from .availability import ACTIVE_STATUSES, RESERVED_STATUSES, SWAP_STATUSES, available_swap_items, reserved_item_ids
+
+
+def _blocked_user_ids(user):
+    blocked = Block.objects.filter(Q(blocker=user) | Q(blocked=user))
+    return set(blocked.values_list('blocker_id', flat=True)) | set(
+        blocked.values_list('blocked_id', flat=True),
+    )
 
 
 def _request_counts(user):
@@ -59,7 +66,9 @@ def swap_page(request):
     if current_status not in SWAP_STATUSES:
         current_status = ''
 
-    items = available_swap_items().select_related('owner')
+    items = available_swap_items().exclude(
+        owner_id__in=_blocked_user_ids(request.user),
+    ).select_related('owner')
     has_interests = False
     if request.user.is_authenticated:
         interests = Interest.objects.filter(user=request.user)
@@ -87,7 +96,9 @@ def swap_page(request):
 @login_required(login_url='login')
 @never_cache
 def interested_items(request):
-    interests = Interest.objects.filter(user=request.user).select_related('item__owner')
+    interests = Interest.objects.filter(user=request.user).exclude(
+        item__owner_id__in=_blocked_user_ids(request.user),
+    ).select_related('item__owner')
     pending_item_ids = set(SwapRequest.objects.filter(
         sender=request.user, status__in=ACTIVE_STATUSES,
     ).values_list('requested_item_id', flat=True))
